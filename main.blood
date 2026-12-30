@@ -70,6 +70,8 @@ pub struct State {
     doc: ui.SharedDocument
     // 多行文本编辑器挂载窗格句柄
     pane: ui.authority.Owner
+    // 多行编辑器镜像文本（用于显示行数/长度与选区/光标步进）
+    doc_text: str = "第一行：Blood UI Editor\n第二行：支持中文与多行布局"
     // 开关状态
     switch_on: bool = true
     // 复选框三态索引（0 未选，1 选中，2 半选）
@@ -311,6 +313,10 @@ fn draw_inputs_tab(s: State, theme: ui.tokens.Theme, mut v: ui.View<Msg>) {
         })
         // 声明固定高度的多行编辑器视图（绑定 SharedDocument 与 pane）
         v.editor_in_styled("memo_editor", "多行编辑区", .Fill, .Fixed { pt: 92.0 }, ed_st, s.doc, s.pane)
+        // 实时显示多行编辑器字节数与当前行数
+        let lines = s.doc.session(s.pane)
+        let rev_txt = if lines is .Some(sess) { "rev ${sess.rev} · caret ${sess.selection.caret} · ${s.doc_text.len()} bytes" } else { "offline" }
+        v.text("ed_echo", rev_txt, ui.StyleId.none())
     }
 
     // 卡片二：开关、复选框、单选框、分段控件、下拉选择与滑块
@@ -669,7 +675,177 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move cmds
 }
 
-// 程序入口函数
+// 计算「输入控件」页内多行编辑器的固定节点 Id
+fn memo_editor_id() -> ui.Id {
+    // 沿声明树路径拼接唯一节点 Id
+    ui.key("window")
+        .child("shell")
+        .child("content_scroll")
+        .child("content")
+        .child("text_card")
+        .child("memo_editor")
+}
+
+// 在镜像文本中按字节范围替换内容（保持与 SharedDocument 同步）
+fn splice_text(src: str, lo: u64, hi: u64, ins: str) -> str {
+    // 计算安全切片边界
+    let a = if lo > src.len() { src.len() } else { lo }
+    let b = if hi < a { a } else if hi > src.len() { src.len() } else { hi }
+    // 拼接前缀、新内容与后缀
+    let out = ""
+    out.push(src[0..a])
+    out.push(ins)
+    out.push(src[b..src.len()])
+    out
+}
+
+// 向 SharedDocument 提交替换编辑并同步镜像文本
+fn editor_replace(mut w: ui.Scene<Msg>, mut s: State, ed_id: ui.Id, lo: u64, hi: u64, ins: str) -> bool {
+    // 读取当前窗格会话与版本
+    let .Some(sess) = s.doc.session(s.pane) else { return false }
+    // 构造规范化正向/反向选区
+    let sel = ui.doc.Selection { anchor: lo, caret: hi }
+    // 调用 Scene.edit_document 提交到唯一真源
+    let .Some(_) = w.edit_document(mut s.doc, ed_id, sess.rev, .Replace { selection: sel, text: ins.clone() }) else {
+        return false
+    }
+    // 计算规范化起止偏移以更新镜像文本
+    let a = if lo <= hi { lo } else { hi }
+    let b = if lo <= hi { hi } else { lo }
+    // 同步更新镜像文本
+    s.doc_text = splice_text(s.doc_text, a, b, ins)
+    true
+}
+
+// 拦截并处理聚焦于多行编辑器上的输入事件（返回 true 表示已消费）
+fn handle_editor_event(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost } {
+    // 仅当多行编辑器持有焦点时才接管输入
+    let ed_id = memo_editor_id()
+    if w.focused().bits != ed_id.bits { return false }
+    // 读取当前会话选区
+    let .Some(sess) = s.doc.session(s.pane) else { return false }
+    let sel = sess.selection
+    let lo = sel.start()
+    let hi = sel.end()
+    // 处理 IME 预编辑文本（候选组合态）
+    if ev.kind == ui.engine.EV_PREEDIT {
+        // 分配缓冲区读取 UTF-8 预编辑字节
+        let buf = std.buf.filled<u8>(1024u64, 0u8)
+        let n = {
+            let into: [u8] = std.buf.slice_mut<u8>(mut buf, 0u64, 1024u64)
+            sh.ime_preedit(mut into)
+        }
+        let used = if n <= 1024u64 { n } else { 1024u64 }
+        let bytes = std.buf.slice<u8>(buf, 0u64, used)
+        let _ = w.mark_document(s.doc, ed_id, bytes, used.to_u32(), used.to_u32())
+        return true
+    }
+    // 处理 IME 提交文本（中文上屏）
+    if ev.kind == ui.engine.EV_COMMIT {
+        // 分配缓冲区读取 UTF-8 提交字节
+        let buf = std.buf.filled<u8>(1024u64, 0u8)
+        let n = {
+            let into: [u8] = std.buf.slice_mut<u8>(mut buf, 0u64, 1024u64)
+            sh.ime_commit(mut into)
+        }
+        let used = if n <= 1024u64 { n } else { 1024u64 }
+        if used > 0u64 {
+            let txt = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0u64, used))
+            let _ = editor_replace(mut w, mut s, ed_id, lo, hi, txt)
+        }
+        return true
+    }
+    // 处理普通字符输入（ASCII / Unicode）
+    if ev.kind == ui.engine.EV_TEXT {
+        let mods = ui.engine.mac_mods(ev.mods)
+        if mods.cmd || mods.ctrl { return false }
+        if ev.b < 32 || ev.b == 127 || ev.b > 0x10ffff || (ev.b >= 0xd800 && ev.b <= 0xdfff) {
+            return true
+        }
+        let ch = std.text.from_scalar(ev.b.to_u32())
+        let _ = editor_replace(mut w, mut s, ed_id, lo, hi, ch)
+        return true
+    }
+    // 处理编辑控制按键
+    if ev.kind == ui.engine.EV_KEY {
+        let mods = ui.engine.mac_mods(ev.mods)
+        let key = ui.engine.mac_key(ev.a)
+        // Cmd+A 全选
+        if mods.cmd && key is .Char { ch: 97u32 } {
+            let _ = s.doc.position(s.pane, sess.rev, ui.doc.Selection { anchor: 0u64, caret: s.doc_text.len() }, sess.scroll_y)
+            w.invalidate()
+            return true
+        }
+        // Cmd+Z 撤销 / Cmd+Shift+Z 重做
+        if mods.cmd && key is .Char { ch: 122u32 } {
+            let op: ui.doc.Edit = if mods.shift { .Redo } else { .Undo }
+            let _ = w.edit_document(mut s.doc, ed_id, sess.rev, op)
+            return true
+        }
+        // 回车插入换行符
+        if key is .Enter && !mods.cmd && !mods.ctrl {
+            let _ = editor_replace(mut w, mut s, ed_id, lo, hi, "\n")
+            return true
+        }
+        // 空格插入空格
+        if key is .Space && !mods.cmd && !mods.ctrl {
+            let _ = editor_replace(mut w, mut s, ed_id, lo, hi, " ")
+            return true
+        }
+        // 退格删除选区或前一个字符簇
+        if key is .Backspace {
+            if lo != hi {
+                let _ = editor_replace(mut w, mut s, ed_id, lo, hi, "")
+            } else if lo > 0u64 {
+                let prev = s.doc_text.prev_grapheme(lo)
+                let _ = editor_replace(mut w, mut s, ed_id, prev, lo, "")
+            }
+            return true
+        }
+        // 前删删除选区或后一个字符簇
+        if key is .Delete {
+            if lo != hi {
+                let _ = editor_replace(mut w, mut s, ed_id, lo, hi, "")
+            } else if hi < s.doc_text.len() {
+                let next = s.doc_text.next_grapheme(hi)
+                let _ = editor_replace(mut w, mut s, ed_id, hi, next, "")
+            }
+            return true
+        }
+        // 左右箭头移动光标（支持 Shift 扩选）
+        if key is .Left {
+            let to = if !mods.shift && lo != hi { lo } else { s.doc_text.prev_grapheme(sel.caret) }
+            let anchor = if mods.shift { sel.anchor } else { to }
+            let _ = s.doc.position(s.pane, sess.rev, ui.doc.Selection { anchor, caret: to }, sess.scroll_y)
+            w.invalidate()
+            return true
+        }
+        if key is .Right {
+            let to = if !mods.shift && lo != hi { hi } else { s.doc_text.next_grapheme(sel.caret) }
+            let anchor = if mods.shift { sel.anchor } else { to }
+            let _ = s.doc.position(s.pane, sess.rev, ui.doc.Selection { anchor, caret: to }, sess.scroll_y)
+            w.invalidate()
+            return true
+        }
+        // Home / End 跳到文首 / 文末
+        if key is .Home {
+            let anchor = if mods.shift { sel.anchor } else { 0u64 }
+            let _ = s.doc.position(s.pane, sess.rev, ui.doc.Selection { anchor, caret: 0u64 }, sess.scroll_y)
+            w.invalidate()
+            return true
+        }
+        if key is .End {
+            let end_pos = s.doc_text.len()
+            let anchor = if mods.shift { sel.anchor } else { end_pos }
+            let _ = s.doc.position(s.pane, sess.rev, ui.doc.Selection { anchor, caret: end_pos }, sess.scroll_y)
+            w.invalidate()
+            return true
+        }
+    }
+    false
+}
+
+// 程序入口函数（使用自定义事件循环同时支持普通控件与多行 SharedDocument 编辑器）
 pub fn main() -> u8 {
     // 创建初始多行文档对象（供 Editor 使用）
     let .Some(doc) = ui.SharedDocument.new(ui.key("demo_doc"), "第一行：Blood UI Editor\n第二行：支持中文与多行布局", ui.doc.HistoryLimit {}, 2u64) else {
@@ -705,9 +881,34 @@ pub fn main() -> u8 {
     }
     // 默认展开第一项折叠面板
     let _ = state.accordion.open(0u64)
-    // 提供 WindowHost 并启动原生 GPU 窗口
+    // 提供 WindowHost 并运行带多行编辑器事件转发的主循环
     provide { ui.WindowHost } {
-        // 打开 860x680 原生窗口并进入事件循环
-        ui.run("Blood UI Components", 860.0, 680.0, move state, draw, on)
+        // 打开 860x680 原生 Metal 窗口
+        let sh = ui.Window.open(860.0, 680.0, "Blood UI Components", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        // 创建场景对象
+        let scene = ui.Scene.new<Msg>(860.0, 680.0)
+        // 初始化事件缓冲
+        let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+        let ev_buf = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+        // 驱动首次绘制并进入事件循环
+        loop {
+            let kind = scene.step_host_with(state, mut sh, draw)
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+            if scene.quit { break }
+            let n = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+                sh.poll_window(16u64, mut into, mut scene, ui.OutlineText {})
+            }
+            for i in 0..n {
+                let ev = ev_buf.get(i)
+                if handle_editor_event(mut sh, mut scene, mut state, ev) { continue }
+                if !ui.engine.route_event_dispatch_with(sh, ev, mut scene, mut state, draw, on) {
+                    return 0u8
+                }
+            }
+        }
+        0u8
     }
 }
