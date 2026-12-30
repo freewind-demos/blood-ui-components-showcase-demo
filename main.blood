@@ -1,0 +1,713 @@
+// Blood pkg/ui 全内置组件展示 Demo 命名空间
+namespace blood_ui_components_showcase
+
+// 顶部主标签页标题常量（涵盖基础、输入、反馈与浮层三大分类）
+const TAB_LABELS: [str; 3] = ["基础组件", "输入控件", "反馈与浮层"]
+// 亮暗主题分段选择器标签常量
+const THEME_LABELS: [str; 2] = ["暗色", "亮色"]
+// 单选框组选项标签常量
+const RADIO_LABELS: [str; 3] = ["选项 A", "选项 B", "选项 C"]
+// 分段控件选项标签常量
+const SEGMENT_LABELS: [str; 3] = ["小", "中", "大"]
+// 下拉选择器与菜单选项标签常量
+const SELECT_OPTIONS: [str; 4] = ["Alpha", "Beta", "Gamma", "Delta"]
+
+// 应用消息枚举（派发用户交互事件给 on 函数，非 linear 类型自动按字段实现 Clone）
+pub enum Msg {
+    // 切换顶部主标签页
+    SetTab { index: u64 }
+    // 切换暗色或亮色主题
+    SetTheme { index: u64 }
+    // 单行输入框变更事件（支持输入、删除、粘贴、撤销、IME）
+    InputChanged { change: ui.FieldChange }
+    // 切换开关状态
+    ToggleSwitch
+    // 循环切换复选框三态（未选 / 选中 / 半选）
+    CycleCheck
+    // 选择单选框选项
+    PickRadio { index: u64 }
+    // 切换分段控件选项
+    PickSegment { index: u64 }
+    // 展开或收起下拉选择框
+    ToggleSelect
+    // 选中下拉选择框某一项
+    PickSelect { index: u64 }
+    // 更新滑块数值
+    SetSlider { value: f32 }
+    // 滚动数字加一
+    StepCount { delta: i64 }
+    // 展开或收起折叠面板
+    ToggleAccordion { index: u64 }
+    // 切换提示气泡显隐
+    ToggleTooltip
+    // 显示或关闭浮动提示条 Toast
+    SetToast { open: bool }
+    // 切换独立操作菜单显隐
+    ToggleMenu
+    // 点击操作菜单项
+    PickMenu { index: u64 }
+    // 切换弹出面板 Popover 显隐
+    SetPopover { open: bool }
+    // 切换模态对话框 Dialog 显隐
+    SetDialog { open: bool }
+    // 切换侧边抽屉 Drawer 显隐
+    SetDrawer { open: bool }
+    // 点击空状态操作按钮
+    ResetDemo
+    // 按钮点击计数
+    ButtonTap { tag: u64 }
+}
+
+// 应用状态结构体（持有所有组件的受控状态）
+pub struct State {
+    // 当前激活的顶部主标签页索引
+    tab: u64 = 0u64
+    // 当前主题索引（0 暗色，1 亮色）
+    theme_ix: u64 = 0u64
+    // 单行文本输入框状态（支持输入、编辑、撤销与 IME）
+    input: ui.TextField = ui.TextField {}
+    // 多行文本编辑器输入缓冲区（演示 SharedDocument / editor）
+    doc: ui.SharedDocument
+    // 多行文本编辑器挂载窗格句柄
+    pane: ui.authority.Owner
+    // 开关状态
+    switch_on: bool = true
+    // 复选框三态索引（0 未选，1 选中，2 半选）
+    check_mode: u64 = 2u64
+    // 单选框组当前选中索引
+    radio_ix: u64 = 0u64
+    // 分段控件当前选中索引
+    seg_ix: u64 = 1u64
+    // 下拉选择器是否展开
+    select_open: bool = false
+    // 下拉选择器当前选中索引
+    select_ix: Option<u64> = .Some(0u64)
+    // 滑块当前数值（0..100）
+    slider_val: f32 = 62.0
+    // 滚动数字里程表状态
+    counter: motion.Odometer
+    // 滚动数字当前整数值
+    count_val: u64 = 42u64
+    // 折叠面板展开位掩码状态
+    accordion: ui.kit.AccordionState
+    // 是否显示提示气泡 Tooltip
+    show_tooltip: bool = false
+    // 是否显示浮动提示条 Toast
+    show_toast: bool = false
+    // 是否显示独立操作菜单 Menu
+    show_menu: bool = false
+    // 是否显示弹出面板 Popover
+    show_popover: bool = false
+    // 是否显示模态对话框 Dialog
+    show_dialog: bool = false
+    // 是否显示侧边抽屉 Drawer
+    show_drawer: bool = false
+    // 最近一次按钮或菜单操作计数
+    taps: u64 = 0u64
+    // 最近一次选择的操作菜单项索引
+    last_menu: u64 = 0u64
+}
+
+// 依据索引返回 tokens 主题枚举值
+fn active_theme(ix: u64) -> ui.tokens.Theme {
+    // 索引为 1 时返回亮色主题，其余返回暗色主题
+    if ix == 1u64 { .Light } else { .Dark }
+}
+
+// 依据索引返回复选框三态枚举值
+fn check_state(mode: u64) -> ui.kit.CheckState {
+    // 映射 0/1/2 到未选/选中/半选
+    match mode % 3u64 {
+        // 0 对应未选中
+        0u64 => .Unchecked
+        // 1 对应已选中
+        1u64 => .Checked
+        // 其余对应半选中
+        _ => .Indeterminate
+    }
+}
+
+// GPU Canvas 动画绘制函数（演示无需触发 draw 的帧级漂移）
+fn paint_demo_canvas(mut c: ui.canvas.Ctx) {
+    // 定义金色与蓝色画笔颜色
+    let gold = ui.Color.srgb(232u8, 184u8, 64u8, 1.0)
+    // 定义辅助蓝色
+    let blue = ui.Color.srgb(90u8, 160u8, 240u8, 1.0)
+    // 配置滑动脉冲贝塞尔曲线描边
+    let pulse = ui.canvas.StrokeStyle {
+        // 描边宽度
+        width: 3.0
+        // 描边颜色
+        ink: gold
+        // 脉冲可见长度比例
+        s1: 0.3
+        // 尾迹羽化像素
+        tail_feather_px: 32.0
+        // 圆头端点
+        caps: ui.CAP_ROUND
+        // GPU 周期性滑动动画
+        drift: ui.canvas.Drift.Slide { period_ns: 900000000u64 }
+    }
+    // 绘制二次贝塞尔脉冲曲线
+    c.quad_bezier(
+        // 起点坐标
+        ui.canvas.Pt.new(10.0, 44.0),
+        // 控制点坐标
+        ui.canvas.Pt.new(140.0, -14.0),
+        // 终点坐标
+        ui.canvas.Pt.new(270.0, 44.0),
+        // 应用脉冲样式
+        pulse,
+    )
+    // 配置旋转圆弧描边
+    let spin = ui.canvas.StrokeStyle {
+        // 描边宽度
+        width: 3.0
+        // 描边颜色
+        ink: blue
+        // 圆头端点
+        caps: ui.CAP_ROUND
+        // GPU 持续旋转动画
+        drift: ui.canvas.Drift.Spin { rad_per_s: 2.8 }
+    }
+    // 绘制旋转圆弧
+    c.arc(ui.canvas.Pt.new(320.0, 30.0), 18.0, 0.0, 4.2, spin)
+}
+
+// 绘制「基础组件」标签页内容
+fn draw_basics_tab(s: State, theme: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    // 卡片一：按钮种类与尺寸、图标按钮
+    ui.kit.card_titled(mut v, "buttons_card", "按钮", "Button / IconButton", .Default, theme) { mut v =>
+        // 第一行展示四种按钮语义样式
+        v.row("btn_kinds", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            // 主要按钮
+            ui.kit.button(mut v, "b_pri", "Primary", ui.kit.ButtonStyle { kind: .Primary }, theme, .ButtonTap { tag: 1u64 })
+            // 次要按钮
+            ui.kit.button(mut v, "b_sec", "Secondary", ui.kit.ButtonStyle { kind: .Secondary }, theme, .ButtonTap { tag: 2u64 })
+            // 幽灵按钮
+            ui.kit.button(mut v, "b_gst", "Ghost", ui.kit.ButtonStyle { kind: .Ghost }, theme, .ButtonTap { tag: 3u64 })
+            // 危险按钮
+            ui.kit.button(mut v, "b_dng", "Danger", ui.kit.ButtonStyle { kind: .Danger }, theme, .ButtonTap { tag: 4u64 })
+            // 禁用按钮
+            ui.kit.button(mut v, "b_dis", "Disabled", ui.kit.ButtonStyle { kind: .Primary, disabled: true }, theme, .ButtonTap { tag: 5u64 })
+        }
+        // 水平分隔线
+        ui.kit.divider_h(mut v, "btn_div", theme)
+        // 第二行展示按钮尺寸与图标按钮
+        v.row("btn_sizes", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            // 小号按钮
+            ui.kit.button(mut v, "b_sm", "Sm", ui.kit.ButtonStyle { size: .Sm }, theme, .ButtonTap { tag: 6u64 })
+            // 中号按钮
+            ui.kit.button(mut v, "b_md", "Md", ui.kit.ButtonStyle { size: .Md }, theme, .ButtonTap { tag: 7u64 })
+            // 大号按钮
+            ui.kit.button(mut v, "b_lg", "Lg", ui.kit.ButtonStyle { size: .Lg }, theme, .ButtonTap { tag: 8u64 })
+            // 垂直分隔线
+            ui.kit.divider_oriented(mut v, "v_div", .Vertical, theme)
+            // 图标按钮一（星标）
+            ui.kit.icon_button(mut v, "ib_star", "星标", "star.fill", .Md, .Secondary, theme, .ButtonTap { tag: 9u64 })
+            // 图标按钮二（加号）
+            ui.kit.icon_button(mut v, "ib_plus", "添加", "plus", .Md, .Primary, theme, .ButtonTap { tag: 10u64 })
+            // 显示当前点击次数
+            v.text("tap_count", "${s.taps}", ui.StyleId.none())
+        }
+    }
+
+    // 卡片二：徽章、快捷键、头像与原生图标
+    ui.kit.card_titled(mut v, "identity_card", "徽章与头像", "Badge / Kbd / Avatar", .Elevated, theme) { mut v =>
+        // 徽章与快捷键横向排列
+        v.row("badges_row", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            // 中性徽章
+            ui.kit.badge(mut v, "bg_n", "Neutral", .Neutral, theme)
+            // 强调徽章
+            ui.kit.badge(mut v, "bg_a", "Accent", .Accent, theme)
+            // 成功徽章
+            ui.kit.badge(mut v, "bg_o", "Ok", .Ok, theme)
+            // 警告徽章
+            ui.kit.badge(mut v, "bg_w", "Warn", .Warn, theme)
+            // 危险徽章
+            ui.kit.badge(mut v, "bg_d", "Danger", .Danger, theme)
+            // 链接徽章
+            ui.kit.badge(mut v, "bg_l", "Link", .Link, theme)
+            // 快捷键徽章
+            ui.kit.kbd(mut v, "kbd_1", "⌘K", theme)
+            // 快捷键徽章二
+            ui.kit.kbd(mut v, "kbd_2", "⇧↵", theme)
+        }
+        // 水平分隔线
+        ui.kit.divider_h(mut v, "id_div", theme)
+        // 头像、系统符号与 Emoji 图标横向排列
+        v.row("avatar_row", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            // 圆形文字头像
+            ui.kit.avatar_initials(mut v, "av_c", "BL", 34.0, ui.Color.from_rgb(0x2563ebu32, 1.0), ui.Color.from_rgb(0xffffffu32, 1.0), .Circle)
+            // 圆角方形文字头像
+            ui.kit.avatar_initials(mut v, "av_r", "UI", 34.0, ui.Color.from_rgb(0x0f766eu32, 1.0), ui.Color.from_rgb(0xffffffu32, 1.0), .Rounded)
+            // 系统符号图标
+            v.system_symbol("sym_bolt", "bolt.fill", 26.0, 20.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: ui.Color.srgb(245u8, 158u8, 11u8, 1.0) })
+            // Emoji 图标
+            v.icon("ico_fire", "🔥", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { kind: ui.IconKind.Emoji, tint: ui.IconTint.Native { alpha: 1.0 } })
+            // GPU 动画 Canvas 区域
+            v.canvas("mini_canvas", ui.Size { w: 350.0, h: 56.0 }) { mut c, _ =>
+                // 绘制脉冲曲线与旋转圆弧
+                paint_demo_canvas(mut c)
+            }
+        }
+    }
+
+    // 第三行演示 Outlined 与 Subtle 两种卡片色调及基础 card
+    v.row("card_tones", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        // 描边色调卡片
+        ui.kit.card_titled(mut v, "ct_out", "Outlined", "CardTone.Outlined", .Outlined, theme) { mut v =>
+            // 卡片内最小标签
+            v.text("ct_out_t", "1px Border", ui.StyleId.none())
+        }
+        // 柔和背景色调卡片
+        ui.kit.card_titled(mut v, "ct_sub", "Subtle", "CardTone.Subtle", .Subtle, theme) { mut v =>
+            // 卡片内最小标签
+            v.text("ct_sub_t", "Soft Fill", ui.StyleId.none())
+        }
+        // 经典圆角表面卡片
+        ui.kit.card(mut v, "ct_base", 16.0, 6.0, 10.0, theme) { mut v =>
+            // 小节标题
+            ui.kit.section_heading(mut v, "ct_sh", "SECTION", theme)
+            // 卡片内最小标签
+            v.text("ct_base_t", "ui.kit.card", ui.StyleId.none())
+        }
+    }
+}
+
+// 绘制「输入控件」标签页内容
+fn draw_inputs_tab(s: State, theme: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    // 卡片一：单行 TextField 与多行 Editor 输入区
+    ui.kit.card_titled(mut v, "text_card", "文本输入", "TextField / SharedDocument Editor", .Default, theme) { mut v =>
+        // 单行输入框小节标题
+        ui.kit.section_heading(mut v, "tf_h", "TEXTFIELD", theme)
+        // 可交互单行文本输入框
+        ui.kit.field(mut v, "main_field", "输入文本", s.input, theme) { move c =>
+            // 将编辑变化打包成消息发给 on
+            .InputChanged { change: move c }
+        }
+        // 实时显示当前单行输入框的内容与字节长度
+        v.text("tf_echo", "${s.input.value} (${s.input.value.len()})", ui.StyleId.none())
+        // 水平分隔线
+        ui.kit.divider_h(mut v, "ed_div", theme)
+        // 多行编辑器小节标题
+        ui.kit.section_heading(mut v, "ed_h", "EDITOR (MULTILINE)", theme)
+        // 计算当前主题边框与背景色
+        let t = if theme is .Light { ui.Theme.light() } else { ui.Theme.dark() }
+        // 配置多行编辑器容器样式
+        let ed_st = v.style(ui.Style {
+            // 内边距
+            pad: ui.Insets.xy(10.0, 8.0)
+            // 圆角
+            radius: 6.0
+            // 背景色
+            bg: .Some(t.bg)
+            // 文本颜色
+            color: .Some(t.text)
+            // 边框宽度
+            border_w: 1.0
+            // 边框颜色
+            border: .Some(t.border)
+        })
+        // 声明固定高度的多行编辑器视图（绑定 SharedDocument 与 pane）
+        v.editor_in_styled("memo_editor", "多行编辑区", .Fill, .Fixed { pt: 92.0 }, ed_st, s.doc, s.pane)
+    }
+
+    // 卡片二：开关、复选框、单选框、分段控件、下拉选择与滑块
+    v.row("ctrl_split", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+        // 左列：开关、复选框、单选框组
+        ui.kit.card_titled(mut v, "toggle_card", "选择控件", "Switch / Checkbox / Radio", .Default, theme) { mut v =>
+            // 带弹簧动画的开关
+            ui.kit.switch(mut v, "sw_main", "Switch", s.switch_on, .ToggleSwitch, theme)
+            // 水平分隔线
+            ui.kit.divider_h(mut v, "sw_div", theme)
+            // 三态复选框（点击循环切换未选 / 选中 / 半选）
+            ui.kit.checkbox(mut v, "cb_main", "Checkbox", check_state(s.check_mode), .CycleCheck, theme)
+            // 水平分隔线
+            ui.kit.divider_h(mut v, "cb_div", theme)
+            // 垂直单选框组
+            ui.kit.radio_group(mut v, "rg_main", RADIO_LABELS, s.radio_ix, theme) { i =>
+                // 选中对应索引
+                .PickRadio { index: i }
+            }
+        }
+        // 右列：分段控件、下拉选择与滑块
+        ui.kit.card_titled(mut v, "pick_card", "范围与下拉", "Segments / Select / Slider", .Default, theme) { mut v =>
+            // 分段选择器
+            ui.kit.segments(mut v, "seg_size", SEGMENT_LABELS, s.seg_ix, 210.0, theme) { i =>
+                // 切换分段选项
+                .PickSegment { index: i }
+            }
+            // 下拉选择框
+            ui.kit.select(mut v, "sel_item", "选择", SELECT_OPTIONS, s.select_ix, s.select_open, theme, .ToggleSelect) { i =>
+                // 选中下拉项
+                .PickSelect { index: i }
+            }
+            // 滑块标签与当前数值
+            ui.kit.section_heading(mut v, "sl_h", "SLIDER ${s.slider_val.to_u64()}%", theme)
+            // 水平拖拽滑块
+            ui.kit.slider(
+                mut v,
+                "sl_main",
+                "进度",
+                s.slider_val,
+                ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 1.0, width: 210.0 },
+                theme,
+            ) { val =>
+                // 更新滑块数值
+                .SetSlider { value: val }
+            }
+        }
+    }
+}
+
+// 绘制「反馈与浮层」标签页内容
+fn draw_feedback_tab(s: State, theme: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    // 计算归一化进度比例（0..1）
+    let ratio = s.slider_val / 100.0
+    // 卡片一：进度条、阈值仪表、加载圈、滚动数字、骨架屏
+    ui.kit.card_titled(mut v, "meter_card", "进度与指标", "Progress / Meter / Spinner / Rolling / Skeleton", .Default, theme) { mut v =>
+        // 确定性进度条
+        ui.kit.progress_bar(mut v, "pb_main", ratio, 0.0, theme)
+        // 阈值变色仪表（55% 警告，85% 危险）
+        ui.kit.meter(mut v, "mt_main", ratio, 0.55, 0.85, 0.0, theme)
+        // 加载指示器与滚动数字一行排布
+        v.row("anim_row", ui.Box { h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            // GPU 旋转加载圈
+            ui.kit.spinner(mut v, "sp_main", 22.0, ui.Color.from_rgb(0x3b82f6u32, 1.0))
+            // 里程表式滚动数字
+            ui.kit.rolling_number(mut v, "rn_main", s.counter, ui.kit.NumberType.from_theme(theme, 22.0))
+            // 数字减一按钮
+            ui.kit.button(mut v, "rn_dec", "-", ui.kit.ButtonStyle { size: .Sm }, theme, .StepCount { delta: -1 })
+            // 数字加一按钮
+            ui.kit.button(mut v, "rn_inc", "+", ui.kit.ButtonStyle { size: .Sm, kind: .Primary }, theme, .StepCount { delta: 1 })
+        }
+        // 骨架屏块与多行占位
+        v.row("sk_row", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            // 方形骨架占位
+            ui.kit.skeleton(mut v, "sk_box", .Fixed { pt: 40.0 }, .Fixed { pt: 40.0 }, 8.0, theme)
+            // 多行文字骨架占位
+            v.col("sk_col", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                // 三行占位条
+                ui.kit.skeleton_lines(mut v, "sk_lines", 3u64, 10.0, 6.0, theme)
+            }
+        }
+    }
+
+    // 卡片二：四种语义提示框与折叠面板
+    ui.kit.card_titled(mut v, "callout_card", "提示与折叠", "Callout / Accordion", .Default, theme) { mut v =>
+        // 第一行 Info / Ok 提示框
+        v.row("co_row1", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            // 信息提示框
+            ui.kit.callout(mut v, "co_i", .Info, "Info", "常规状态", theme)
+            // 成功提示框
+            ui.kit.callout(mut v, "co_o", .Ok, "Ok", "校验通过", theme)
+        }
+        // 第二行 Warn / Danger 提示框
+        v.row("co_row2", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            // 警告提示框
+            ui.kit.callout(mut v, "co_w", .Warn, "Warn", "需要注意", theme)
+            // 危险提示框
+            ui.kit.callout(mut v, "co_d", .Danger, "Danger", "操作失败", theme)
+        }
+        // 折叠面板一
+        ui.kit.accordion_section(mut v, "acc_0", "折叠面板 A", 0u64, s.accordion, theme, .ToggleAccordion { index: 0u64 }) { mut v =>
+            // 展开后的最小内容
+            v.text("acc_0_t", "AccordionSection #0", ui.StyleId.none())
+        }
+        // 折叠面板二
+        ui.kit.accordion_section(mut v, "acc_1", "折叠面板 B", 1u64, s.accordion, theme, .ToggleAccordion { index: 1u64 }) { mut v =>
+            // 展开后的最小内容
+            v.text("acc_1_t", "AccordionSection #1", ui.StyleId.none())
+        }
+    }
+
+    // 卡片三：浮层触发按钮与独立菜单/气泡
+    ui.kit.card_titled(mut v, "overlay_card", "浮层与空状态", "Dialog / Drawer / Popover / Menu / Toast / Tooltip", .Default, theme) { mut v =>
+        // 浮层触发按钮行
+        v.row("ov_btns", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            // 打开对话框
+            ui.kit.button(mut v, "ov_dlg", "Dialog", ui.kit.ButtonStyle { kind: .Primary }, theme, .SetDialog { open: true })
+            // 打开侧边抽屉
+            ui.kit.button(mut v, "ov_drw", "Drawer", ui.kit.ButtonStyle { kind: .Secondary }, theme, .SetDrawer { open: true })
+            // 打开弹出面板
+            ui.kit.button(mut v, "ov_pop", "Popover", ui.kit.ButtonStyle { kind: .Secondary }, theme, .SetPopover { open: true })
+            // 切换操作菜单
+            ui.kit.button(mut v, "ov_mnu", "Menu", ui.kit.ButtonStyle { kind: .Secondary }, theme, .ToggleMenu)
+            // 弹出提示条
+            ui.kit.button(mut v, "ov_tst", "Toast", ui.kit.ButtonStyle { kind: .Secondary }, theme, .SetToast { open: true })
+            // 切换气泡提示
+            ui.kit.button(mut v, "ov_tip", "Tooltip", ui.kit.ButtonStyle { kind: .Ghost }, theme, .ToggleTooltip)
+        }
+        // 按开关展示气泡提示
+        if s.show_tooltip {
+            // 装饰性气泡提示
+            ui.kit.tooltip(mut v, "tip_chip", "ui.kit.tooltip", theme)
+        }
+        // 按开关展示独立操作菜单
+        if s.show_menu {
+            // 独立悬浮操作菜单
+            ui.kit.menu(mut v, "ctx_menu", SELECT_OPTIONS, theme) { i =>
+                // 选择菜单项
+                .PickMenu { index: i }
+            }
+        }
+        // 底部展示当前菜单选择索引
+        v.text("menu_sel", "Menu #${s.last_menu}", ui.StyleId.none())
+        // 水平分隔线
+        ui.kit.divider_h(mut v, "es_div", theme)
+        // 空状态占位组件
+        ui.kit.empty_state(mut v, "empty_demo", "○", "空状态", "", "重置", theme, .Some(.ResetDemo))
+    }
+}
+
+// 顶层视图绘制函数
+fn draw(s: State, mut v: ui.View<Msg>) {
+    // 取得当前亮暗主题枚举
+    let theme = active_theme(s.theme_ix)
+    // 取得对应颜色 token
+    let t = if theme is .Light { ui.Theme.light() } else { ui.Theme.dark() }
+    // 根容器样式
+    let root_st = v.style(ui.Style { bg: .Some(t.bg) })
+    // 标题文本样式
+    let title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    // 顶栏面板样式
+    let header_st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(20.0, 14.0) })
+    // 滚动内容区容器样式
+    let body_st = v.style(ui.Style { pad: ui.Insets.all(20.0) })
+
+    // 使用栈布局以承载顶层浮层（Toast / Popover / Dialog / Drawer）
+    v.stack("window", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // 主纵向布局：顶栏 + 可滚动正文
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // 顶栏：标题、快捷键、亮暗主题切换、Tabs
+            v.col("header", ui.Box { h: .Hug, gap: 10.0, style: header_st }) { mut v =>
+                // 顶部第一行
+                v.row("title_row", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    // 应用标题
+                    v.text("app_title", "Blood UI Components", title_st)
+                    // 弹性空白
+                    v.space()
+                    // 亮暗主题分段切换
+                    ui.kit.segments(mut v, "theme_seg", THEME_LABELS, s.theme_ix, 120.0, theme) { i =>
+                        // 切换主题
+                        .SetTheme { index: i }
+                    }
+                }
+                // 顶部主导航标签条（Underline 形态）
+                ui.kit.tabs(mut v, "main_tabs", TAB_LABELS, s.tab, .Underline, theme) { i =>
+                    // 切换标签页
+                    .SetTab { index: i }
+                }
+            }
+            // 可滚动内容区域
+            v.scroll("content_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                // 内容内边距列容器
+                v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: body_st }) { mut v =>
+                    // 按当前标签页分发绘制
+                    match s.tab {
+                        // 基础组件页
+                        0u64 => draw_basics_tab(s, theme, mut v)
+                        // 输入控件页
+                        1u64 => draw_inputs_tab(s, theme, mut v)
+                        // 反馈与浮层页
+                        _ => draw_feedback_tab(s, theme, mut v)
+                    }
+                }
+            }
+        }
+
+        // 按开关在右下角显示 Toast
+        if s.show_toast {
+            // 定位容器
+            v.col("toast_pos", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(20.0) }) }) { mut v =>
+                // 顶到最底部
+                v.spacer("t_top", .Fixed { pt: 0.0 }, .Fill)
+                // 靠右排布
+                v.row("t_row", ui.Box { h: .Hug }) { mut v =>
+                    // 推到右侧
+                    v.spacer("t_left", .Fill, .Fixed { pt: 0.0 })
+                    // Toast 提示条
+                    ui.kit.toast(mut v, "demo_toast", .Ok, "已保存", "关闭", theme, .Some(.SetToast { open: false }))
+                }
+            }
+        }
+
+        // 弹出面板 Popover 浮层
+        ui.kit.popover(
+            mut v,
+            "demo_popover",
+            s.show_popover,
+            theme,
+            ui.kit.PopoverConfig { side: .Bottom, align: .Center, width: 260.0 },
+            .SetPopover { open: false },
+        ) { mut v =>
+            // 弹出面板标题
+            ui.kit.section_heading(mut v, "pop_h", "POPOVER", theme)
+            // 关闭按钮
+            ui.kit.button(mut v, "pop_close", "关闭", ui.kit.ButtonStyle { kind: .Primary }, theme, .SetPopover { open: false })
+        }
+
+        // 模态对话框 Dialog 浮层
+        ui.kit.dialog(mut v, "demo_dialog", s.show_dialog, "模态对话框", theme, .SetDialog { open: false }) { mut v =>
+            // 弹窗内容标签
+            v.text("dlg_body", "ui.kit.dialog", ui.StyleId.none())
+            // 底部按钮行
+            v.row("dlg_btns", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+                // 推向右侧
+                v.space()
+                // 关闭按钮
+                ui.kit.button(mut v, "dlg_ok", "确定", ui.kit.ButtonStyle { kind: .Primary }, theme, .SetDialog { open: false })
+            }
+        }
+
+        // 侧边抽屉 Drawer 浮层
+        ui.kit.drawer(
+            mut v,
+            "demo_drawer",
+            s.show_drawer,
+            "侧边抽屉",
+            theme,
+            ui.kit.DrawerSpec { edge: .Right, size: 300.0 },
+            .SetDrawer { open: false },
+        ) { mut v =>
+            // 抽屉内容标签
+            v.text("drw_body", "ui.kit.drawer", ui.StyleId.none())
+            // 关闭按钮
+            ui.kit.button(mut v, "drw_close", "关闭", ui.kit.ButtonStyle { kind: .Secondary }, theme, .SetDrawer { open: false })
+        }
+    }
+}
+
+// 状态更新函数（处理所有交互消息）
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // 按消息类型更新状态字段
+    match move msg {
+        // 切换顶部主标签页
+        .SetTab { index } => s.tab = index
+        // 切换亮暗主题
+        .SetTheme { index } => s.theme_ix = index
+        // 应用单行输入框变更
+        .InputChanged { change } => {
+            // 更新 TextField 内部值与撤销栈
+            let _ = s.input.apply_change(change)
+        }
+        // 翻转开关状态
+        .ToggleSwitch => s.switch_on = !s.switch_on
+        // 循环切换复选框三态
+        .CycleCheck => s.check_mode = (s.check_mode + 1u64) % 3u64
+        // 更新单选框选中项
+        .PickRadio { index } => s.radio_ix = index
+        // 更新分段控件选中项
+        .PickSegment { index } => s.seg_ix = index
+        // 切换下拉菜单展开态
+        .ToggleSelect => s.select_open = !s.select_open
+        // 选择下拉项并收起菜单
+        .PickSelect { index } => {
+            // 记录选中项索引
+            s.select_ix = .Some(index)
+            // 关闭下拉面板
+            s.select_open = false
+        }
+        // 更新滑块数值并同步里程表
+        .SetSlider { value } => {
+            // 保存新滑块值
+            s.slider_val = value
+            // 同步滚动数字目标值
+            s.count_val = value.to_u64()
+            // 驱动里程表滚动
+            let _ = s.counter.set(s.count_val, false)
+        }
+        // 步进增减滚动数字
+        .StepCount { delta } => {
+            // 按带符号偏移更新计数并限制下界为 0
+            let next: i64 = s.count_val.to_i64() + delta
+            // 夹紧到非负整数
+            s.count_val = if next < 0 { 0u64 } else { next.to_u64() }
+            // 更新里程表目标值
+            let _ = s.counter.set(s.count_val, false)
+        }
+        // 切换折叠面板展开状态
+        .ToggleAccordion { index } => {
+            // 更新 AccordionState 位掩码
+            let _ = s.accordion.toggle(index)
+        }
+        // 切换提示气泡显隐
+        .ToggleTooltip => s.show_tooltip = !s.show_tooltip
+        // 设置 Toast 显隐
+        .SetToast { open } => s.show_toast = open
+        // 切换独立菜单显隐
+        .ToggleMenu => s.show_menu = !s.show_menu
+        // 选择菜单项并关闭菜单
+        .PickMenu { index } => {
+            // 记录所选索引
+            s.last_menu = index
+            // 收起菜单
+            s.show_menu = false
+        }
+        // 设置 Popover 显隐
+        .SetPopover { open } => s.show_popover = open
+        // 设置 Dialog 显隐
+        .SetDialog { open } => s.show_dialog = open
+        // 设置 Drawer 显隐
+        .SetDrawer { open } => s.show_drawer = open
+        // 重置演示状态
+        .ResetDemo => {
+            // 复位点击计数与滑块值
+            s.taps = 0u64
+            // 复位滑块数值
+            s.slider_val = 62.0
+            // 复位里程表计数
+            s.count_val = 42u64
+            // 同步滚动数字
+            let _ = s.counter.set(42u64, false)
+        }
+        // 累计按钮点击次数
+        .ButtonTap { tag: _ } => s.taps += 1u64
+    }
+    // 返回命令集合
+    move cmds
+}
+
+// 程序入口函数
+pub fn main() -> u8 {
+    // 创建初始多行文档对象（供 Editor 使用）
+    let .Some(doc) = ui.SharedDocument.new(ui.key("demo_doc"), "第一行：Blood UI Editor\n第二行：支持中文与多行布局", ui.doc.HistoryLimit {}, 2u64) else {
+        // 初始化失败返回错误码
+        return 1u8
+    }
+    // 将多行文档挂载到主窗口窗格
+    let .Some(pane) = doc.mount(ui.key("demo_pane"), 0u64) else {
+        // 挂载失败返回错误码
+        return 1u8
+    }
+    // 创建初始里程表滚动数字对象
+    let .Some(counter) = motion.Odometer.new(42u64, 4u64, 0.35) else {
+        // 初始化失败返回错误码
+        return 1u8
+    }
+    // 构建初始单行输入框状态
+    let input = ui.TextField {}
+    // 预填充示例文字
+    let _ = input.commit("Hello Blood 中文", 0u64)
+    // 组装初始应用状态
+    let state = State {
+        // 单行输入状态
+        input: move input
+        // 多行文档状态
+        doc: move doc
+        // 编辑器窗格句柄
+        pane
+        // 滚动数字里程表
+        counter
+        // 折叠面板状态（默认打开第一项）
+        accordion: ui.kit.AccordionState.new(2u64, .Multiple, true)
+    }
+    // 默认展开第一项折叠面板
+    let _ = state.accordion.open(0u64)
+    // 提供 WindowHost 并启动原生 GPU 窗口
+    provide { ui.WindowHost } {
+        // 打开 860x680 原生窗口并进入事件循环
+        ui.run("Blood UI Components", 860.0, 680.0, move state, draw, on)
+    }
+}
