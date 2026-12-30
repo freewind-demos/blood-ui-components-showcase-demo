@@ -852,8 +852,8 @@ pub fn main() -> u8 {
         // 初始化失败返回错误码
         return 1u8
     }
-    // 将多行文档挂载到主窗口窗格
-    let .Some(pane) = doc.mount(ui.key("demo_pane"), 0u64) else {
+    // 将多行文档挂载到主窗口窗格（Scene.new 默认窗口 Id 为 1）
+    let .Some(pane) = doc.mount(ui.key("demo_pane"), 1u64) else {
         // 挂载失败返回错误码
         return 1u8
     }
